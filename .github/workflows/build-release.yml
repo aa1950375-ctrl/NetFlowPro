@@ -1,0 +1,120 @@
+name: Build & Release NetFlow Pro v3.0.0
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller psutil pydivert pystray pillow pynput
+
+      - name: Build Windows App with PyInstaller (--onedir --noconsole)
+        run: |
+          pyinstaller --noconfirm --clean --onedir --noconsole --windowed --uac-admin --collect-all pydivert --collect-all pystray --name "NetFlowPro" --distpath "C:\NetFlowBuild\dist" NetFlowPro_Complete.py
+
+      - name: Create Portable ZIP
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\NetFlowBuild\Installer" | Out-Null
+          Compress-Archive -Path "C:\NetFlowBuild\dist\NetFlowPro\*" -DestinationPath "C:\NetFlowBuild\Installer\NetFlowPro_Portable_Win64.zip" -Force
+
+      - name: Build Windows Installer (Inno Setup)
+        run: |
+          choco install innosetup -y
+          $issFile = if (Test-Path "installer_4.iss") { "installer_4.iss" } else { "installer.iss" }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" $issFile
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-builds
+          path: |
+            C:\NetFlowBuild\Installer\NetFlowPro_Setup_Win64.exe
+            C:\NetFlowBuild\Installer\NetFlowPro_Portable_Win64.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller psutil pystray pillow pynput
+
+      - name: Build macOS App (.app)
+        run: |
+          pyinstaller --noconfirm --clean --onedir --windowed --collect-all pystray --name "NetFlowPro" NetFlowPro_Complete.py
+
+      - name: Package macOS Installer (.dmg)
+        run: |
+          mkdir -p dist_dmg
+          cp -R dist/NetFlowPro.app dist_dmg/
+          ln -s /Applications dist_dmg/Applications
+          hdiutil create -volname "NetFlow Pro v3.0.0" -srcfolder dist_dmg -ov -format UDZO NetFlowPro_macOS.dmg
+
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build
+          path: NetFlowPro_macOS.dmg
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify downloaded files
+        run: ls -lh release-assets/
+
+      - name: Create GitHub Release and Upload Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v3.0.0"
+          REPO="${{ github.repository }}"
+
+          # حذف أي إصدار أو مسودة سابقة بنفس الوسم لتجنب أي تعارض
+          gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag 2>/dev/null || true
+
+          # إنشاء الإصدار ورفع الملفات الثلاثة مباشرة
+          gh release create "$TAG" \
+            release-assets/NetFlowPro_Setup_Win64.exe \
+            release-assets/NetFlowPro_Portable_Win64.zip \
+            release-assets/NetFlowPro_macOS.dmg \
+            --repo "$REPO" \
+            --target "${{ github.sha }}" \
+            --title "NetFlow Pro $TAG" \
+            --notes "إصدار NetFlow Pro $TAG (Windows & macOS) — بدون ظهور نافذة CMD" \
+            --latest
